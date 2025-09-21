@@ -23,13 +23,14 @@ class Control:
         self.status_flag = 0x00
         self.timeout = 0
         self.body_height = -25
-        self.body_points = [[137.1, 189.4, self.body_height], [225, 0, self.body_height], [137.1, -189.4, self.body_height], 
+        self.body_points = [[137.1, 189.4, self.body_height], [225, 0, self.body_height], [137.1, -189.4, self.body_height],
                            [-137.1, -189.4, self.body_height], [-225, 0, self.body_height], [-137.1, 189.4, self.body_height]]
         self.calibration_leg_positions = self.read_from_txt('point')
         self.leg_positions = [[140, 0, 0], [140, 0, 0], [140, 0, 0], [140, 0, 0], [140, 0, 0], [140, 0, 0]]
         self.calibration_angles = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
         self.current_angles = [[90, 0, 0], [90, 0, 0], [90, 0, 0], [90, 0, 0], [90, 0, 0], [90, 0, 0]]
         self.command_queue = ['', '', '', '', '', '']
+        self.in_attack_mode = False
         self.calibrate()
         self.set_leg_angles()
         self.condition_thread = threading.Thread(target=self.condition_monitor)
@@ -144,6 +145,7 @@ class Control:
                 z = self.restrict_value(int(self.command_queue[3]), -20, 20)
                 self.move_position(x, y, z)
                 self.status_flag = 0x01
+                self.in_attack_mode = False
                 self.command_queue = ['', '', '', '', '', '']
             elif cmd.CMD_ATTITUDE in self.command_queue and len(self.command_queue) == 4:
                 if self.status_flag != 0x02:
@@ -155,6 +157,7 @@ class Control:
                 self.transform_coordinates(points)
                 self.set_leg_angles()
                 self.status_flag = 0x02
+                self.in_attack_mode = False
                 self.command_queue = ['', '', '', '', '', '']
             elif cmd.CMD_MOVE in self.command_queue and len(self.command_queue) == 6:
                 if self.command_queue[2] == "0" and self.command_queue[3] == "0":
@@ -165,12 +168,14 @@ class Control:
                         self.relax(False)
                     self.run_gait(self.command_queue)
                     self.status_flag = 0x03
+                self.in_attack_mode = False
             elif cmd.CMD_BALANCE in self.command_queue and len(self.command_queue) == 2:
                 if self.command_queue[1] == "1":
                     self.command_queue = ['', '', '', '', '', '']
                     if self.status_flag != 0x04:
                         self.relax(False)
                     self.status_flag = 0x04
+                    self.in_attack_mode = False
                     self.imu6050()
             elif cmd.CMD_CALIBRATION in self.command_queue:
                 self.timeout = 0
@@ -215,6 +220,13 @@ class Control:
                         self.set_leg_angles()
                     elif self.command_queue[1] == "save":
                         self.save_to_txt(self.calibration_leg_positions, 'point')
+                self.command_queue = ['', '', '', '', '', '']
+            # New commands for attack mode
+            elif cmd.CMD_ATTACK_MODE in self.command_queue:
+                self.enter_attack_mode()
+                self.command_queue = ['', '', '', '', '', '']
+            elif cmd.CMD_ATTACK in self.command_queue:
+                self.attack()
                 self.command_queue = ['', '', '', '', '', '']
 
     def relax(self, flag):
@@ -271,6 +283,45 @@ class Control:
         self.transform_coordinates(points)
         self.set_leg_angles()
 
+    def enter_attack_mode(self):
+        """Raises the two front legs into an attack stance."""
+        if not self.in_attack_mode:
+            self.in_attack_mode = True
+            # Lower the body for stability
+            self.body_height = -40
+            # Define the attack stance leg positions
+            attack_positions = [
+                [140, 0, 80],  # Leg 1 (front-left) raised
+                [180, 0, -40], # Leg 2 (middle-left) out for stability
+                [140, 0, -40], # Leg 3 (rear-left) back for stability
+                [140, 0, -40], # Leg 4 (rear-right) back for stability
+                [180, 0, -40], # Leg 5 (middle-right) out for stability
+                [140, 0, 80]   # Leg 6 (front-right) raised
+            ]
+            self.leg_positions = attack_positions
+            self.set_leg_angles()
+
+    def attack(self, strike_distance=50, strike_duration=0.2):
+        """Performs a forward strike with the front legs."""
+        if self.in_attack_mode:
+            # Store the initial attack stance
+            original_positions = copy.deepcopy(self.leg_positions)
+
+            # Define the strike position
+            strike_positions = copy.deepcopy(original_positions)
+            strike_positions[0][0] += strike_distance
+            strike_positions[5][0] += strike_distance
+
+            # Lunge forward
+            self.leg_positions = strike_positions
+            self.set_leg_angles()
+            time.sleep(strike_duration)
+
+            # Return to attack stance
+            self.leg_positions = original_positions
+            self.set_leg_angles()
+
+
     def calculate_posture_balance(self, roll, pitch, yaw):
         position = np.mat([0.0, 0.0, self.body_height]).T
         rpy = np.array([roll, pitch, yaw]) * math.pi / 180
@@ -305,6 +356,7 @@ class Control:
             foot_positions[i][1] = ab[1, i]
             foot_positions[i][2] = ab[2, i]
         return foot_positions
+
 
     def imu6050(self):
         old_roll = 0
@@ -404,4 +456,45 @@ class Control:
                     time.sleep(delay)
 
 if __name__ == '__main__':
-    pass
+    # Example of how to use the new functions
+    control = Control()
+    control.condition_thread.start()
+
+    print("Hexapod control script started.")
+    print("Testing Attack Functions in 5 seconds...")
+    time.sleep(5)
+
+    try:
+        # Enter attack mode
+        print("Entering Attack Mode...")
+        control.command_queue = ['CMD_ATTACK_MODE']
+        # Wait for the robot to get into position
+        # This sleep is important to allow the condition_monitor thread to process the command
+        time.sleep(2)
+
+        # Perform an attack
+        print("Attacking!")
+        control.command_queue = ['CMD_ATTACK']
+        time.sleep(1)
+
+        # Perform another attack
+        print("Attacking again!")
+        control.command_queue = ['CMD_ATTACK']
+        time.sleep(2)
+
+        # Go back to a neutral standing position
+        print("Returning to neutral position.")
+        # Using CMD_POSITION with 0,0,0 will reset the body's translation
+        control.command_queue = ['CMD_POSITION', '0', '0', '0']
+        time.sleep(2)
+
+        print("Test sequence finished.")
+
+    except KeyboardInterrupt:
+        print("\nProgram terminated by user.")
+    finally:
+        # It's good practice to have a cleanup mechanism.
+        # For example, relaxing servos or ensuring the control thread exits cleanly.
+        # For this test, we'll just let the script end. The thread is a daemon
+        # so it will exit when the main program exits.
+        pass
